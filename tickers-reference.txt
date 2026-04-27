@@ -1,0 +1,70 @@
+# Slugs для extra_slugs (~18 BTC-обёртки / LST / мосты). Проверка: открыть
+# https://coinmarketcap.com/currencies/<slug>/
+#
+# 1  WBTC (основной)          wrapped-bitcoin
+# 2  renBTC                   renbtc
+# 3  tBTC v2 (Threshold)      tbtc-token
+# 4  HBTC (Huobi)             huobi-btc
+# 5  BTCB Binance Chain       bitcoin-bep2
+# 6  pTokens BTC              ptokens-btc
+# 7  Universal / uniBTC       universal-btc
+# 8  WRBTC (Rootstock)        wrapped-rsk-smart-bitcoin
+# 9  RBTC (Rootstock native)  rsk-smart-bitcoin
+# 10 cbBTC (Coinbase)         coinbase-wrapped-btc
+# 11 SolvBTC                  solv-btc
+# 12 xSolvBTC                 solvbtc
+# 13 xSolvBTC (Babylon var.)  solvbtc-bbn
+# 14 LBTC (Lombard)           lombard-staked-btc
+# 15 pumpBTC (рестейкинг)     pumpbtc-btc
+# 16 eBTC (ether.fi)          etherfi-ebtc
+# 17 iBTC (DLC.link)          dlc-link
+# 18 cWBTC (Compound)        compound-wrapped-btc
+
+wrapped-bitcoin
+renbtc
+tbtc-token
+huobi-btc
+bitcoin-bep2
+ptokens-btc
+universal-btc
+wrapped-rsk-smart-bitcoin
+rsk-smart-bitcoin
+coinbase-wrapped-btc
+solv-btc
+solvbtc
+solvbtc-bbn
+lombard-staked-btc
+pumpbtc-btc
+etherfi-ebtc
+dlc-link
+compound-wrapped-btc
+
+# --- Тикеры (extra_symbols), если нужен именно symbol — возможны дубли ---
+
+WBTC
+RENBTC
+HBTC
+BTCB
+TBTC
+IBBTC
+PBTC
+LBTC
+OBTC
+BBTC
+RBTC
+SBTC
+TBTCV2
+UNIBTC
+WRBTC
+XBTC
+CBTC
+ABTC
+VBTC
+IBTC
+EBTC
+MBTC
+BTCST
+STBTC
+PBTC35A
+BTCUP
+BTCDOWN

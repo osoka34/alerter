@@ -1,0 +1,26 @@
+# Ключи: cmc_api_key / telegram_bot_token или CMC_API_KEY / TELEGRAM_BOT_TOKEN в окружении.
+# Список инструментов: cmc_category_id и/или extra_slugs (лучше) и/или extra_symbols.
+# Slug = последний сегмент URL: https://coinmarketcap.com/currencies/<slug>/
+# Полный набор примеров — в tickers-reference.txt
+
+cmc_api_key = "ВАШ_CMC_KEY"
+telegram_bot_token = "ВАШ_TELEGRAM_BOT_TOKEN"
+
+extra_symbols = []
+
+# Сокращённый пример; в репозитории см. tickers-reference.txt (~18 BTC-деривативов)
+extra_slugs = [
+  "wrapped-bitcoin",
+  "renbtc",
+  "tbtc-token",
+  "coinbase-wrapped-btc",
+  "lombard-staked-btc",
+  "universal-btc",
+  "wrapped-rsk-smart-bitcoin",
+]
+
+alert_delta_threshold_percent = 0.5
+
+poll_interval_secs = 300
+
+telegram_alert_chat_id = -1111111  
