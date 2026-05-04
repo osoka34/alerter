@@ -1,3 +1,4 @@
+mod binance_weekly;
 mod config;
 mod cmc;
 mod monitor;
@@ -6,7 +7,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
-use clap::Parser;
+use clap::{Parser, Subcommand};
 use cmc::CmcClient;
 use config::Config;
 use monitor::{run_monitor_loop, SharedSnapshot, Snapshot};
@@ -278,9 +279,21 @@ async fn app_main(cfg: Config) -> Result<()> {
     Ok(())
 }
 
+#[derive(Subcommand)]
+enum Commands {
+    /// Таблица в терминале: Binance spot, недельные свечи, ratio actual/initial_max
+    BinanceTable {
+        /// TOML: initial_waiting_weeks, short_multiplier, in_trade_waiting_weeks, …
+        #[arg(long, default_value = "binance.toml")]
+        config: PathBuf,
+    },
+}
+
 #[derive(Parser)]
 struct Cli {
-    /// Файл конфигурации
+    #[command(subcommand)]
+    command: Option<Commands>,
+    /// Конфиг CMC/Telegram (без подкоманды — режим бота)
     #[arg(long, default_value = "config.toml")]
     config: PathBuf,
     /// Напечатать id категорий CMC (нужен CMC_API_KEY)
@@ -299,6 +312,9 @@ async fn main() -> Result<()> {
     let cli = Cli::parse();
     if cli.list_categories {
         return list_categories_cmc().await;
+    }
+    if let Some(Commands::BinanceTable { config }) = &cli.command {
+        return binance_weekly::run_table(config).await;
     }
     let cfg = Config::load(&cli.config)?;
     app_main(cfg).await

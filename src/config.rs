@@ -98,8 +98,7 @@ impl FileConfig {
 impl Config {
     pub fn load(path: impl AsRef<Path>) -> Result<Self> {
         let p = path.as_ref();
-        let text = std::fs::read_to_string(p)
-            .with_context(|| format!("чтение {}", p.display()))?;
+        let text = std::fs::read_to_string(p).with_context(|| format!("чтение {}", p.display()))?;
         let file: FileConfig = toml::from_str(&text).context("парсинг TOML")?;
         file.into_resolved()
     }

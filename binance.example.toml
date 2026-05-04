@@ -1,0 +1,20 @@
+# Подкоманда: cargo run -- binance-table --config binance.toml
+#
+# initial_waiting_weeks — сколько первых недельных свечей брать для initialMax (max high).
+# short_multiplier — shortPrice = initialMax * short_multiplier.
+# in_trade_waiting_weeks — если после окна был high > shortPrice и с последнего такого события
+#   прошло СТРОГО больше стольки недель, монета не выводится (отсев «старых»).
+
+initial_waiting_weeks = 2
+short_multiplier = 1.5
+in_trade_waiting_weeks = 1
+
+# База (BTC) или полный символ (BTCUSDT), регистр не важен
+ignore_symbols = []
+
+cache_path = "cache/binance_usdt_symbols.json"
+quote_asset = "USDT"
+
+# klines 1..=100 (вес API). Нужно >= initial_waiting + запас по истории.
+kline_limit = 100
+concurrency = 8
