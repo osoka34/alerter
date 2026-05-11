@@ -361,7 +361,7 @@ async fn run_table_once(client: &Arc<reqwest::Client>, cfg: &BinanceWeeklyConfig
             .then_with(|| a.symbol.cmp(&b.symbol))
     });
 
-    print_table(&rows, now_unix(), errors);
+    print_table(&rows, now_unix(), errors, cfg.quote_asset.as_str());
     Ok(())
 }
 
@@ -394,7 +394,8 @@ fn truncate_display_cols(s: &str, max_cols: usize) -> String {
     out
 }
 
-fn print_table(rows: &[TableRow], updated_unix: i64, errors: u32) {
+fn print_table(rows: &[TableRow], updated_unix: i64, errors: u32, quote_asset: &str) {
+    let price_prec = if quote_asset == "USDT" { 3usize } else { 8usize };
     // Верхняя граница ширины колонки symbol (экранные колонки терминала).
     const W_SYM_MAX: usize = 40;
     let w_sym = rows
@@ -429,7 +430,7 @@ fn print_table(rows: &[TableRow], updated_unix: i64, errors: u32) {
     for r in rows {
         let sym_cell = pad_right_display_cols(&truncate_display_cols(&r.symbol, w_sym), w_sym);
         println!(
-            "{} | {:>w_p$.8} | {:>w_p$.8} | {:>w_p$.8} | {:>w_r$.6}",
+            "{} | {:>w_p$.prec$} | {:>w_p$.prec$} | {:>w_p$.prec$} | {:>w_r$.6}",
             sym_cell,
             r.initial_max,
             r.short_price,
@@ -437,6 +438,7 @@ fn print_table(rows: &[TableRow], updated_unix: i64, errors: u32) {
             r.ratio,
             w_p = w_p,
             w_r = w_r,
+            prec = price_prec,
         );
     }
     println!("{sep}");
