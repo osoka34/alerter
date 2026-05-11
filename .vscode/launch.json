@@ -1,0 +1,63 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+
+    {
+      "type": "lldb",
+      "request": "launch",
+      "name": "Debug: бот (config.toml)",
+      "terminal": "integrated",
+      "cargo": {
+        "args": ["build", "--bin=btc-deriv-watch", "--package=btc-deriv-watch"],
+        "filter": {
+          "name": "btc-deriv-watch",
+          "kind": "bin"
+        }
+      },
+      "args": ["--config", "config.toml"],
+      "cwd": "${workspaceFolder}",
+      "env": {
+        "RUST_LOG": "debug,teloxide=warn"
+      },
+      "sourceLanguages": ["rust"]
+    },
+    {
+      "type": "lldb",
+      "request": "launch",
+      "name": "Debug: binance-table",
+      "terminal": "integrated",
+      "cargo": {
+        "args": ["build", "--bin=btc-deriv-watch", "--package=btc-deriv-watch"],
+        "filter": {
+          "name": "btc-deriv-watch",
+          "kind": "bin"
+        }
+      },
+      "args": ["binance-table", "--config", "binance.toml"],
+      "cwd": "${workspaceFolder}",
+      "env": {
+        "RUST_LOG": "debug"
+      },
+      "sourceLanguages": ["rust"]
+    },
+    {
+      "type": "lldb",
+      "request": "launch",
+      "name": "Debug: list-categories (CMC)",
+      "terminal": "integrated",
+      "cargo": {
+        "args": ["build", "--bin=btc-deriv-watch", "--package=btc-deriv-watch"],
+        "filter": {
+          "name": "btc-deriv-watch",
+          "kind": "bin"
+        }
+      },
+      "args": ["--list-categories"],
+      "cwd": "${workspaceFolder}",
+      "env": {
+        "RUST_LOG": "info"
+      },
+      "sourceLanguages": ["rust"]
+    }
+  ]
+}

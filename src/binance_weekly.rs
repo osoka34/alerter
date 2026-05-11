@@ -1,17 +1,18 @@
-//! Недельные свечи Binance spot: отбор USDT-пар, кеш символов, фильтр «старого» касания shortPrice.
+//! Недельные свечи Binance spot: отбор USDT-пар, цикл обновления таблицы, фильтр «старого» касания shortPrice.
 
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{bail, Context, Result};
 use chrono::Utc;
 use reqwest::Url;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::Value as Json;
 use tokio::sync::Semaphore;
 use tracing::{info, warn};
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 const SPOT_BASE: &str = "https://api.binance.com";
 const MS_PER_WEEK: i64 = 7 * 24 * 3600 * 1000;
@@ -28,9 +29,9 @@ pub struct BinanceWeeklyFileConfig {
     /// Игнор: базовый актив (`BTC`) или полный символ (`BTCUSDT`), без учёта регистра.
     #[serde(default)]
     pub ignore_symbols: Vec<String>,
-    /// Куда сохранять отфильтрованный список символов.
-    #[serde(default = "default_cache_path")]
-    pub cache_path: String,
+    /// Пауза между полными проходами (exchangeInfo + klines + цены), секунды.
+    #[serde(default = "default_poll_interval_secs")]
+    pub poll_interval_secs: u64,
     /// Котируемая валюта (по умолчанию USDT).
     #[serde(default = "default_quote")]
     pub quote_asset: String,
@@ -42,8 +43,8 @@ pub struct BinanceWeeklyFileConfig {
     pub concurrency: u32,
 }
 
-fn default_cache_path() -> String {
-    "cache/binance_usdt_symbols.json".to_string()
+fn default_poll_interval_secs() -> u64 {
+    180
 }
 
 fn default_quote() -> String {
@@ -64,7 +65,7 @@ pub struct BinanceWeeklyConfig {
     pub short_multiplier: f64,
     pub in_trade_waiting_weeks: u32,
     pub ignore: HashSet<String>,
-    pub cache_path: PathBuf,
+    pub poll_interval_secs: u64,
     pub quote_asset: String,
     pub kline_limit: u32,
     pub concurrency: usize,
@@ -94,7 +95,7 @@ impl BinanceWeeklyFileConfig {
             short_multiplier: self.short_multiplier,
             in_trade_waiting_weeks: self.in_trade_waiting_weeks,
             ignore,
-            cache_path: PathBuf::from(self.cache_path),
+            poll_interval_secs: self.poll_interval_secs.max(30),
             quote_asset: self.quote_asset.trim().to_uppercase(),
             kline_limit: kl,
             concurrency: conc,
@@ -109,12 +110,6 @@ impl BinanceWeeklyConfig {
         let file: BinanceWeeklyFileConfig = toml::from_str(&text).context("парсинг TOML")?;
         file.into_resolved()
     }
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-struct SymbolCache {
-    updated_unix: i64,
-    symbols: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -203,19 +198,6 @@ pub async fn collect_spot_symbols(cfg: &BinanceWeeklyConfig) -> Result<Vec<Strin
     Ok(out)
 }
 
-pub fn write_symbol_cache(path: &Path, symbols: &[String]) -> Result<()> {
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).with_context(|| format!("mkdir {}", dir.display()))?;
-    }
-    let cache = SymbolCache {
-        updated_unix: now_unix(),
-        symbols: symbols.to_vec(),
-    };
-    let text = serde_json::to_string_pretty(&cache).context("serialize cache")?;
-    std::fs::write(path, text).with_context(|| format!("запись {}", path.display()))?;
-    Ok(())
-}
-
 fn parse_klines(arr: &[Json]) -> Result<Vec<Candle>> {
     let mut candles = Vec::with_capacity(arr.len());
     for row in arr {
@@ -260,7 +242,7 @@ fn eval_symbol(
     let initial_max = candles[..iw]
         .iter()
         .map(|c| c.high)
-        .fold(f64::NEG_INFINITY, f64::max);
+        .fold(0.0, f64::max);
     if !initial_max.is_finite() || initial_max <= 0.0 {
         return None;
     }
@@ -309,12 +291,29 @@ async fn fetch_ticker_price(client: &reqwest::Client, symbol: &str) -> Result<f6
 pub async fn run_table(cfg_path: &Path) -> Result<()> {
     let cfg = BinanceWeeklyConfig::load(cfg_path)?;
     let client = Arc::new(client()?);
+    info!(
+        "binance-table: цикл каждые {} сек (Ctrl+C — выход)",
+        cfg.poll_interval_secs
+    );
+    let pause = Duration::from_secs(cfg.poll_interval_secs);
+    loop {
+        if let Err(e) = run_table_once(&client, &cfg).await {
+            warn!("итерация: {e:#}");
+        }
+        tokio::time::sleep(pause).await;
+    }
+}
 
+async fn run_table_once(client: &Arc<reqwest::Client>, cfg: &BinanceWeeklyConfig) -> Result<()> {
     info!("загрузка списка символов Binance spot…");
-    let symbols = collect_spot_symbols(&cfg).await?;
+    let symbols = collect_spot_symbols(cfg).await?;
     info!("после фильтров: {} пар", symbols.len());
-    write_symbol_cache(&cfg.cache_path, &symbols)?;
-    info!("кеш символов: {}", cfg.cache_path.display());
+
+    println!(
+        "\n=== {} UTC | символов на бирже (после фильтров): {} ===",
+        Utc::now().format("%Y-%m-%d %H:%M:%S"),
+        symbols.len()
+    );
 
     let sem = Arc::new(Semaphore::new(cfg.concurrency));
     let mut tasks = tokio::task::JoinSet::new();
@@ -366,8 +365,45 @@ pub async fn run_table(cfg_path: &Path) -> Result<()> {
     Ok(())
 }
 
+fn display_cols(s: &str) -> usize {
+    UnicodeWidthStr::width(s)
+}
+
+fn pad_right_display_cols(s: &str, target_cols: usize) -> String {
+    let mut out = s.to_string();
+    while display_cols(&out) < target_cols {
+        out.push(' ');
+    }
+    out
+}
+
+fn truncate_display_cols(s: &str, max_cols: usize) -> String {
+    if display_cols(s) <= max_cols {
+        return s.to_string();
+    }
+    let mut w = 0usize;
+    let mut out = String::new();
+    for ch in s.chars() {
+        let cw = UnicodeWidthChar::width(ch).unwrap_or(0);
+        if w + cw > max_cols {
+            break;
+        }
+        w += cw;
+        out.push(ch);
+    }
+    out
+}
+
 fn print_table(rows: &[TableRow], updated_unix: i64, errors: u32) {
-    let w_sym = 14usize;
+    // Верхняя граница ширины колонки symbol (экранные колонки терминала).
+    const W_SYM_MAX: usize = 40;
+    let w_sym = rows
+        .iter()
+        .map(|r| display_cols(&r.symbol))
+        .chain(std::iter::once(display_cols("symbol")))
+        .max()
+        .unwrap_or(6)
+        .clamp(6, W_SYM_MAX);
     let w_p = 14usize;
     let w_r = 10usize;
     let sep = format!(
@@ -378,34 +414,34 @@ fn print_table(rows: &[TableRow], updated_unix: i64, errors: u32) {
         "-".repeat(w_p),
         "-".repeat(w_r),
     );
+    let head_sym = pad_right_display_cols("symbol", w_sym);
     println!(
-        "{:<w_sym$} | {:>w_p$} | {:>w_p$} | {:>w_p$} | {:>w_r$}",
-        "symbol",
+        "{} | {:>w_p$} | {:>w_p$} | {:>w_p$} | {:>w_r$}",
+        head_sym,
         "initial_max",
         "short_price",
         "actual",
         "ratio",
-        w_sym = w_sym,
         w_p = w_p,
         w_r = w_r,
     );
     println!("{sep}");
     for r in rows {
+        let sym_cell = pad_right_display_cols(&truncate_display_cols(&r.symbol, w_sym), w_sym);
         println!(
-            "{:<w_sym$} | {:>w_p$.8} | {:>w_p$.8} | {:>w_p$.8} | {:>w_r$.6}",
-            r.symbol,
+            "{} | {:>w_p$.8} | {:>w_p$.8} | {:>w_p$.8} | {:>w_r$.6}",
+            sym_cell,
             r.initial_max,
             r.short_price,
             r.actual_price,
             r.ratio,
-            w_sym = w_sym,
             w_p = w_p,
             w_r = w_r,
         );
     }
     println!("{sep}");
     println!(
-        "строк: {} | ошибок запросов: {} | кеш списка символов: unix {}",
+        "строк: {} | ошибок запросов: {} | unix {}",
         rows.len(),
         errors,
         updated_unix

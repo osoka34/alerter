@@ -281,9 +281,9 @@ async fn app_main(cfg: Config) -> Result<()> {
 
 #[derive(Subcommand)]
 enum Commands {
-    /// Таблица в терминале: Binance spot, недельные свечи, ratio actual/initial_max
+    /// Таблица в терминале (цикл): Binance spot, недельные свечи, ratio; пауза `poll_interval_secs` в TOML
     BinanceTable {
-        /// TOML: initial_waiting_weeks, short_multiplier, in_trade_waiting_weeks, …
+        /// TOML: poll_interval_secs, initial_waiting_weeks, short_multiplier, …
         #[arg(long, default_value = "binance.toml")]
         config: PathBuf,
     },
