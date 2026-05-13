@@ -43,6 +43,31 @@
     {
       "type": "lldb",
       "request": "launch",
+      "name": "Debug: binance-table (subset)",
+      "terminal": "integrated",
+      "cargo": {
+        "args": ["build", "--bin=btc-deriv-watch", "--package=btc-deriv-watch"],
+        "filter": {
+          "name": "btc-deriv-watch",
+          "kind": "bin"
+        }
+      },
+      "args": [
+        "binance-table",
+        "--config",
+        "binance.toml",
+        "--symbols",
+        "ZEC"
+      ],
+      "cwd": "${workspaceFolder}",
+      "env": {
+        "RUST_LOG": "debug"
+      },
+      "sourceLanguages": ["rust"]
+    },
+    {
+      "type": "lldb",
+      "request": "launch",
       "name": "Debug: list-categories (CMC)",
       "terminal": "integrated",
       "cargo": {

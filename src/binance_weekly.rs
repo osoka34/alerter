@@ -1,11 +1,11 @@
-//! Недельные свечи Binance spot: отбор USDT-пар, цикл обновления таблицы, фильтр «старого» касания shortPrice.
+//! Недельные свечи Binance spot: отбор USDT-пар, полная история klines от `onboardDate`, цикл таблицы, фильтр «старого» касания shortPrice.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use chrono::Utc;
 use reqwest::Url;
 use serde::Deserialize;
@@ -16,6 +16,14 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 const SPOT_BASE: &str = "https://api.binance.com";
 const MS_PER_WEEK: i64 = 7 * 24 * 3600 * 1000;
+/// Нижняя граница `startTime` для klines, если в `exchangeInfo` нет `onboardDate` (2017-07-01 UTC).
+const FALLBACK_ONBOARD_MS: i64 = 1_498_867_200_000;
+/// Защита от бесконечного цикла при пагинации klines.
+const KLINES_MAX_PAGES: u32 = 2_000;
+
+/// Ограничить `binance-table` только перечисленными парами (см. `apply_symbols_filter`).
+/// Удобно задать в VS Code `launch.json` → `env`, без смены TOML.
+pub const SYMBOL_FILTER_ENV: &str = "BINANCE_DEBUG_SYMBOLS";
 
 #[derive(Debug, Deserialize)]
 pub struct BinanceWeeklyFileConfig {
@@ -35,7 +43,7 @@ pub struct BinanceWeeklyFileConfig {
     /// Котируемая валюта (по умолчанию USDT).
     #[serde(default = "default_quote")]
     pub quote_asset: String,
-    /// Сколько недельных свечей запрашивать (не больше 100 для веса 1 у /klines).
+    /// Размер страницы при пагинации `/klines` (1..=1000). История тянется от `onboardDate` до текущей недели.
     #[serde(default = "default_kline_limit")]
     pub kline_limit: u32,
     /// Параллельных запросов klines (осторожно с лимитами Binance).
@@ -52,7 +60,7 @@ fn default_quote() -> String {
 }
 
 fn default_kline_limit() -> u32 {
-    100
+    1000
 }
 
 fn default_concurrency() -> u32 {
@@ -80,8 +88,8 @@ impl BinanceWeeklyFileConfig {
             bail!("short_multiplier должен быть > 0");
         }
         let kl = self.kline_limit;
-        if kl == 0 || kl > 100 {
-            bail!("kline_limit должен быть 1..=100 (вес API и достаточность истории)");
+        if kl == 0 || kl > 1000 {
+            bail!("kline_limit должен быть 1..=1000 (размер страницы /klines, Binance max)");
         }
         let conc = self.concurrency.max(1).min(32) as usize;
         let ignore: HashSet<String> = self
@@ -116,6 +124,14 @@ impl BinanceWeeklyConfig {
 struct Candle {
     open_time: i64,
     high: f64,
+}
+
+/// Спот-пара после фильтров + время листинга (`exchangeInfo.symbols[].onboardDate`).
+#[derive(Debug, Clone)]
+pub struct SpotSymbol {
+    pub symbol: String,
+    /// Мс Unix; для запроса klines с первой доступной недели после появления пары.
+    pub onboard_date_ms: i64,
 }
 
 #[derive(Debug, Clone)]
@@ -155,7 +171,7 @@ async fn get_json(client: &reqwest::Client, url: Url) -> Result<Json> {
 }
 
 /// USDT (или quote) spot, TRADING, не стейбл-база, не в ignore.
-pub async fn collect_spot_symbols(cfg: &BinanceWeeklyConfig) -> Result<Vec<String>> {
+pub async fn collect_spot_symbols(cfg: &BinanceWeeklyConfig) -> Result<Vec<SpotSymbol>> {
     let client = client()?;
     let url = Url::parse(&format!("{SPOT_BASE}/api/v3/exchangeInfo")).unwrap();
     let v = get_json(&client, url).await?;
@@ -164,7 +180,7 @@ pub async fn collect_spot_symbols(cfg: &BinanceWeeklyConfig) -> Result<Vec<Strin
         .and_then(|s| s.as_array())
         .context("exchangeInfo.symbols")?;
     let quote = cfg.quote_asset.as_str();
-    let mut out: Vec<String> = Vec::new();
+    let mut out: Vec<SpotSymbol> = Vec::new();
     for s in symbols {
         let status = s.get("status").and_then(|x| x.as_str()).unwrap_or("");
         if status != "TRADING" {
@@ -191,10 +207,59 @@ pub async fn collect_spot_symbols(cfg: &BinanceWeeklyConfig) -> Result<Vec<Strin
         if cfg.ignore.contains(&base_u) || cfg.ignore.contains(&sym_u) {
             continue;
         }
-        out.push(sym_u);
+        let onboard_date_ms = s
+            .get("onboardDate")
+            .and_then(|x| x.as_i64().or_else(|| x.as_u64().map(|u| u as i64)))
+            .unwrap_or(FALLBACK_ONBOARD_MS);
+        out.push(SpotSymbol {
+            symbol: sym_u,
+            onboard_date_ms,
+        });
     }
-    out.sort();
-    out.dedup();
+    out.sort_by(|a, b| a.symbol.cmp(&b.symbol));
+    out.dedup_by(|a, b| a.symbol == b.symbol);
+    Ok(out)
+}
+
+/// Сужает список после `collect_spot_symbols`: полный символ (`ETHUSDT`) или только база (`ETH`) → `{base}{quote}`.
+fn apply_symbols_filter(
+    exchange_symbols: &[SpotSymbol],
+    raw: &str,
+    quote: &str,
+) -> Result<Vec<SpotSymbol>> {
+    let map: HashMap<&str, &SpotSymbol> =
+        exchange_symbols.iter().map(|s| (s.symbol.as_str(), s)).collect();
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for part in raw
+        .split(|c: char| c == ',' || c == ';' || c.is_whitespace())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let u = part.to_uppercase();
+        let spec = if let Some(sp) = map.get(u.as_str()) {
+            *sp
+        } else {
+            let cand = format!("{u}{quote}");
+            if let Some(sp) = map.get(cand.as_str()) {
+                *sp
+            } else {
+                warn!(
+                    "symbols filter: нет в списке spot после фильтров TOML ({}): {}",
+                    quote, part
+                );
+                continue;
+            }
+        };
+        if seen.insert(spec.symbol.clone()) {
+            out.push((*spec).clone());
+        }
+    }
+    if out.is_empty() {
+        bail!(
+            "фильтр символов: ни один тикер не найден среди допустимых пар (quote_asset={quote})"
+        );
+    }
     Ok(out)
 }
 
@@ -213,15 +278,60 @@ fn parse_klines(arr: &[Json]) -> Result<Vec<Candle>> {
     Ok(candles)
 }
 
+/// Все недельные свечи от листинга (`start_ms` ≈ `onboardDate`) до текущей недели (пагинация `/klines`).
+async fn fetch_all_weekly_klines(
+    client: &reqwest::Client,
+    symbol: &str,
+    start_ms: i64,
+    page_limit: u32,
+) -> Result<Vec<Candle>> {
+    let mut all: Vec<Candle> = Vec::new();
+    let mut fetch_start = start_ms.max(0);
+
+    for _ in 0..KLINES_MAX_PAGES {
+        let mut url = Url::parse(&format!("{SPOT_BASE}/api/v3/klines")).unwrap();
+        url.query_pairs_mut()
+            .append_pair("symbol", symbol)
+            .append_pair("interval", "1w")
+            .append_pair("limit", &page_limit.to_string())
+            .append_pair("startTime", &fetch_start.to_string());
+
+        let v = get_json(client, url).await?;
+        let arr = v.as_array().context("klines array")?;
+        let batch = parse_klines(arr)?;
+        if batch.is_empty() {
+            break;
+        }
+        let last_open = batch
+            .last()
+            .map(|c| c.open_time)
+            .context("klines: непустой batch без last")?;
+        let got = batch.len() as u32;
+        all.extend(batch);
+        if got < page_limit {
+            break;
+        }
+        fetch_start = last_open.saturating_add(1);
+    }
+
+    all.sort_by_key(|c| c.open_time);
+    all.dedup_by_key(|c| c.open_time);
+    if all.is_empty() {
+        bail!("klines {symbol}: нет данных (startTime={start_ms})");
+    }
+    Ok(all)
+}
+
 /// Последняя свеча (по времени открытия), у которой high > short_price, среди индексов [start_idx..].
-fn last_index_high_above(candles: &[Candle], start_idx: usize, short_price: f64) -> Option<usize> {
-    let mut last = None;
+fn first_index_high_above(candles: &[Candle], start_idx: usize, short_price: f64) -> Option<usize> {
+    let mut first = None;
     for i in start_idx..candles.len() {
         if candles[i].high > short_price {
-            last = Some(i);
+            first = Some(i);
+            break;
         }
     }
-    last
+    first
 }
 
 fn weeks_since_open(now_ms: i64, candle_open_ms: i64) -> f64 {
@@ -248,7 +358,7 @@ fn eval_symbol(
     }
     let short_price = initial_max * cfg.short_multiplier;
     let start_after = iw;
-    if let Some(idx) = last_index_high_above(candles, start_after, short_price) {
+    if let Some(idx) = first_index_high_above(candles, start_after, short_price) {
         let open_ms = candles[idx].open_time;
         let now_ms = Utc::now().timestamp_millis();
         let w = weeks_since_open(now_ms, open_ms);
@@ -269,17 +379,6 @@ fn eval_symbol(
     })
 }
 
-async fn fetch_klines(client: &reqwest::Client, symbol: &str, limit: u32) -> Result<Vec<Candle>> {
-    let mut url = Url::parse(&format!("{SPOT_BASE}/api/v3/klines")).unwrap();
-    url.query_pairs_mut()
-        .append_pair("symbol", symbol)
-        .append_pair("interval", "1w")
-        .append_pair("limit", &limit.to_string());
-    let v = get_json(client, url).await?;
-    let arr = v.as_array().context("klines array")?;
-    parse_klines(arr)
-}
-
 async fn fetch_ticker_price(client: &reqwest::Client, symbol: &str) -> Result<f64> {
     let mut url = Url::parse(&format!("{SPOT_BASE}/api/v3/ticker/price")).unwrap();
     url.query_pairs_mut().append_pair("symbol", symbol);
@@ -288,29 +387,45 @@ async fn fetch_ticker_price(client: &reqwest::Client, symbol: &str) -> Result<f6
     s.parse().context("ticker price parse")
 }
 
-pub async fn run_table(cfg_path: &Path) -> Result<()> {
+pub async fn run_table(cfg_path: &Path, symbols_filter: Option<String>) -> Result<()> {
     let cfg = BinanceWeeklyConfig::load(cfg_path)?;
     let client = Arc::new(client()?);
+    let filt = symbols_filter
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if filt.is_some() {
+        info!("binance-table: фильтр символов — только перечисленные пары");
+    }
     info!(
         "binance-table: цикл каждые {} сек (Ctrl+C — выход)",
         cfg.poll_interval_secs
     );
     let pause = Duration::from_secs(cfg.poll_interval_secs);
     loop {
-        if let Err(e) = run_table_once(&client, &cfg).await {
+        if let Err(e) = run_table_once(&client, &cfg, filt).await {
             warn!("итерация: {e:#}");
         }
         tokio::time::sleep(pause).await;
     }
 }
 
-async fn run_table_once(client: &Arc<reqwest::Client>, cfg: &BinanceWeeklyConfig) -> Result<()> {
+async fn run_table_once(
+    client: &Arc<reqwest::Client>,
+    cfg: &BinanceWeeklyConfig,
+    symbols_filter: Option<&str>,
+) -> Result<()> {
     info!("загрузка списка символов Binance spot…");
-    let symbols = collect_spot_symbols(cfg).await?;
-    info!("после фильтров: {} пар", symbols.len());
+    let mut symbols = collect_spot_symbols(cfg).await?;
+    if let Some(raw) = symbols_filter {
+        symbols = apply_symbols_filter(&symbols, raw, cfg.quote_asset.as_str())?;
+        info!("после фильтра отладки: {} пар", symbols.len());
+    } else {
+        info!("после фильтров: {} пар", symbols.len());
+    }
 
     println!(
-        "\n=== {} UTC | символов на бирже (после фильтров): {} ===",
+        "\n=== {} UTC | символов: {} ===",
         Utc::now().format("%Y-%m-%d %H:%M:%S"),
         symbols.len()
     );
@@ -318,7 +433,9 @@ async fn run_table_once(client: &Arc<reqwest::Client>, cfg: &BinanceWeeklyConfig
     let sem = Arc::new(Semaphore::new(cfg.concurrency));
     let mut tasks = tokio::task::JoinSet::new();
     let lim = cfg.kline_limit;
-    for sym in symbols.clone() {
+    for spec in symbols.clone() {
+        let sym = spec.symbol.clone();
+        let onboard_ms = spec.onboard_date_ms;
         let c = client.clone();
         let s = sem.clone();
         let cfg_c = cfg.clone();
@@ -328,7 +445,7 @@ async fn run_table_once(client: &Arc<reqwest::Client>, cfg: &BinanceWeeklyConfig
                 .await
                 .expect("semaphore open while tasks run");
             let res: Result<Option<TableRow>> = async {
-                let candles = fetch_klines(&c, &sym, lim).await?;
+                let candles = fetch_all_weekly_klines(&c, &sym, onboard_ms, lim).await?;
                 let price = fetch_ticker_price(&c, &sym).await?;
                 Ok(eval_symbol(&cfg_c, &sym, &candles, price))
             }
@@ -341,15 +458,17 @@ async fn run_table_once(client: &Arc<reqwest::Client>, cfg: &BinanceWeeklyConfig
     let mut errors = 0u32;
     while let Some(joined) = tasks.join_next().await {
         match joined {
-            Ok((_sym, Ok(Some(r)))) => rows.push(r),
-            Ok((_, Ok(None))) => {}
-            Ok((sym, Err(e))) => {
-                errors += 1;
-                warn!("{sym}: {e:#}");
-            }
+            Ok((sym, task_res)) => match task_res {
+                Ok(Some(r)) => rows.push(r),
+                Ok(None) => {}
+                Err(e) => {
+                    errors += 1;
+                    warn!("{sym}: {e:#}");
+                }
+            },
             Err(e) => {
                 errors += 1;
-                warn!("join: {e}");
+                warn!("join: {e:#}");
             }
         }
     }

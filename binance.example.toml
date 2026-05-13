@@ -1,4 +1,5 @@
 # Подкоманда: cargo run -- binance-table --config binance.toml
+# Отладка без полного рынка: --symbols BTC,ETH или env BINANCE_DEBUG_SYMBOLS (то же, через запятую/пробел).
 # Режим: бесконечный цикл — каждые poll_interval_secs сек запрашиваются пары и цены, таблица печатается в терминал.
 #
 # initial_waiting_weeks — сколько первых недельных свечей брать для initialMax (max high).
@@ -17,6 +18,6 @@ poll_interval_secs = 180
 
 quote_asset = "USDT"
 
-# klines 1..=100 (вес API). Нужно >= initial_waiting + запас по истории.
-kline_limit = 100
+# kline_limit — размер страницы при пагинации /klines (1..=1000, по умолчанию 1000). Недели тянутся от onboardDate пары до сейчас.
+kline_limit = 1000
 concurrency = 8

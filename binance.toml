@@ -19,6 +19,6 @@ poll_interval_secs = 180
 
 quote_asset = "USDT"
 
-# klines 1..=100 (вес API). Нужно >= initial_waiting + запас по истории.
-kline_limit = 100
+# kline_limit — размер страницы при пагинации /klines (1..=1000, по умолчанию в коде 1000). История от `onboardDate` в exchangeInfo.
+kline_limit = 1000
 concurrency = 8

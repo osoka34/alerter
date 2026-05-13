@@ -21,6 +21,7 @@ use tokio::sync::RwLock;
 use tracing::info;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
+use crate::binance_weekly::SYMBOL_FILTER_ENV;
 use crate::cmc::Row;
 
 const COL_SYM: usize = 10;
@@ -286,6 +287,9 @@ enum Commands {
         /// TOML: poll_interval_secs, initial_waiting_weeks, short_multiplier, …
         #[arg(long, default_value = "binance.toml")]
         config: PathBuf,
+        /// Только эти пары для отладки: база или полный символ, через запятую/пробел (`BTC,ETH`). Если не задано — env `BINANCE_DEBUG_SYMBOLS`, иначе весь рынок.
+        #[arg(long)]
+        symbols: Option<String>,
     },
 }
 
@@ -313,8 +317,17 @@ async fn main() -> Result<()> {
     if cli.list_categories {
         return list_categories_cmc().await;
     }
-    if let Some(Commands::BinanceTable { config }) = &cli.command {
-        return binance_weekly::run_table(config).await;
+    if let Some(Commands::BinanceTable { config, symbols }) = &cli.command {
+        let symbol_filter = symbols
+            .as_ref()
+            .filter(|s| !s.trim().is_empty())
+            .cloned()
+            .or_else(|| {
+                std::env::var(SYMBOL_FILTER_ENV)
+                    .ok()
+                    .filter(|s| !s.trim().is_empty())
+            });
+        return binance_weekly::run_table(config, symbol_filter).await;
     }
     let cfg = Config::load(&cli.config)?;
     app_main(cfg).await
