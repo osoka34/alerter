@@ -1,5 +1,6 @@
 # Подкоманда: cargo run -- binance-table --config binance.toml
 # Отладка без полного рынка: --symbols BTC,ETH или env BINANCE_DEBUG_SYMBOLS (то же, через запятую/пробел).
+# Офлайн-проверка: --prices-csv prices.csv (или env BINANCE_PRICES_CSV) — свечи и close из файла, фильтры те же.
 # Режим: бесконечный цикл — каждые poll_interval_secs сек запрашиваются пары и цены, таблица печатается в терминал.
 #
 # initial_waiting_weeks — сколько первых недельных свечей брать для initialMax (max high).

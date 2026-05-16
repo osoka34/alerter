@@ -21,7 +21,7 @@ use tokio::sync::RwLock;
 use tracing::info;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
-use crate::binance_weekly::SYMBOL_FILTER_ENV;
+use crate::binance_weekly::{PRICES_CSV_ENV, SYMBOL_FILTER_ENV};
 use crate::cmc::Row;
 
 const COL_SYM: usize = 10;
@@ -290,6 +290,9 @@ enum Commands {
         /// Только эти пары для отладки: база или полный символ, через запятую/пробел (`BTC,ETH`). Если не задано — env `BINANCE_DEBUG_SYMBOLS`, иначе весь рынок.
         #[arg(long)]
         symbols: Option<String>,
+        /// Недельные свечи из CSV (`Coin,Open time,Open,High,Low,Close`) вместо API. Иначе env `BINANCE_PRICES_CSV`.
+        #[arg(long)]
+        prices_csv: Option<PathBuf>,
     },
 }
 
@@ -317,7 +320,12 @@ async fn main() -> Result<()> {
     if cli.list_categories {
         return list_categories_cmc().await;
     }
-    if let Some(Commands::BinanceTable { config, symbols }) = &cli.command {
+    if let Some(Commands::BinanceTable {
+        config,
+        symbols,
+        prices_csv,
+    }) = &cli.command
+    {
         let symbol_filter = symbols
             .as_ref()
             .filter(|s| !s.trim().is_empty())
@@ -327,7 +335,13 @@ async fn main() -> Result<()> {
                     .ok()
                     .filter(|s| !s.trim().is_empty())
             });
-        return binance_weekly::run_table(config, symbol_filter).await;
+        let prices_csv = prices_csv.clone().or_else(|| {
+            std::env::var(PRICES_CSV_ENV)
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+                .map(PathBuf::from)
+        });
+        return binance_weekly::run_table(config, symbol_filter, prices_csv).await;
     }
     let cfg = Config::load(&cli.config)?;
     app_main(cfg).await
